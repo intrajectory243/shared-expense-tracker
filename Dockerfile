@@ -1,16 +1,12 @@
-FROM python:3.12-slim
+FROM node:24-bookworm-slim
 
 WORKDIR /app
-
-COPY backend/requirements.txt backend/requirements.txt
-RUN pip install --no-cache-dir -r backend/requirements.txt
-
-COPY backend backend
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+COPY server server
 COPY frontend frontend
+COPY VERSION VERSION
 
-WORKDIR /app/backend
-ENV PYTHONUNBUFFERED=1
-
+USER node
 EXPOSE 8000
-
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["node", "server/node.js"]

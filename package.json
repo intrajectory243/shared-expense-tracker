@@ -1,0 +1,24 @@
+{
+  "name": "halves",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=backend/.env server/node.js",
+    "dev": "node --watch --env-file-if-exists=backend/.env server/node.js",
+    "test": "node --test server/test/*.test.js"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "bcryptjs": "^3.0.3",
+    "hono": "^4.13.23",
+    "jose": "^6.2.18",
+    "nodemailer": "^10.6.1",
+    "postgres": "^4.1.1",
+    "uuid": "^14.0.3",
+    "web-push": "^4.0.0",
+    "zod": "^4.6.7"
+  }
+}

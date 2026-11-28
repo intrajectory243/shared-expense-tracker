@@ -1,24 +1,32 @@
-# Base compose — production shape. Runs the code baked into the image
-# (deploy = rebuild), auto-restarts, no --reload.
-#
-#   Production:  docker compose -f docker-compose.yml up -d --build
-#   Development: docker compose up            (also loads docker-compose.override.yml)
-#
-# See DEPLOY.md.
 services:
   app:
     build: .
     restart: unless-stopped
     ports:
       - "8130:8000"
-    volumes:
-      - db-data:/app/backend/data
-    environment:
-      - DATABASE_URL=sqlite:////app/backend/data/expense_tracker.db
+    depends_on:
+      postgres:
+        condition: service_healthy
     env_file:
       - path: backend/.env
         required: false
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set the PostgreSQL connection URL}
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: halves
+      POSTGRES_DB: halves
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set the PostgreSQL password}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "halves", "-d", "halves"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 volumes:
-  db-data:
+  pg-data:

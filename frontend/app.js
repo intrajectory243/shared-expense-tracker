@@ -75,6 +75,9 @@ const state = {
   toast: null,
   loginForm: { email: '', password: '', error: null, loading: false },
   signupForm: defaultSignupForm(),
+  emailVerification: false,
+  accountEmailForm: null,
+  verificationSending: false,
   draft: { amount: '', desc: '', category: null, participantIds: [], payerId: null, date: '' },
   draftSaving: false,
   settleDraft: { counterpartId: null, amount: '' },
@@ -324,6 +327,21 @@ function flash(msg) {
 // ---------- auth flow ----------
 
 async function boot() {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const verifyToken = hash.get('verify-email');
+  const resetToken = hash.get('reset-password');
+  if (verifyToken || resetToken) {
+    state.emailVerification = true;
+    state.accountEmailForm = { token: resetToken || verifyToken, value: '', loading: false, error: null };
+    state.route = resetToken ? 'reset-password' : 'verify-email';
+    return render();
+  }
+  api('/auth/options', { auth: false }).then((options) => {
+    if (options?.email_verification) {
+      state.emailVerification = true;
+      render();
+    }
+  }).catch(() => {});
   const inviteToken = new URLSearchParams(location.search).get('invite');
   if (inviteToken) return bootAcceptInvite(inviteToken);
 
@@ -419,6 +437,70 @@ async function doSignup() {
   } catch (e) {
     f.loading = false;
     f.error = e.message || t('error.couldNotCreateAccount');
+    render();
+  }
+}
+
+async function requestEmailVerification() {
+  if (state.verificationSending) return;
+  state.verificationSending = true;
+  render();
+  try {
+    await api('/auth/request-email-verification', { method: 'POST' });
+    flash(t('verifyEmail.checkInbox'));
+  } catch (e) {
+    flash(e.message);
+  } finally {
+    state.verificationSending = false;
+    render();
+  }
+}
+
+function openForgotPassword() {
+  state.accountEmailForm = { value: state.loginForm.email, loading: false, error: null };
+  state.route = 'forgot-password';
+  render();
+}
+
+async function submitAccountEmailForm() {
+  const f = state.accountEmailForm;
+  if (f.loading) return;
+  const forgot = state.route === 'forgot-password';
+  const reset = state.route === 'reset-password';
+  if (!f.value) {
+    f.error = t(forgot ? 'recovery.enterEmail' : 'verifyEmail.passwordNeeded');
+    return render();
+  }
+  f.loading = true;
+  f.error = null;
+  render();
+  const path = forgot ? 'forgot-password' : reset ? 'reset-password' : 'verify-email';
+  try {
+    await api('/auth/' + path, {
+      method: 'POST', auth: false,
+      body: forgot ? { email: f.value } : { token: f.token, password: f.value },
+    });
+    history.replaceState(null, '', location.pathname);
+    state.accountEmailForm = null;
+    if (!forgot && !reset && state.token) {
+      try {
+        state.me = await api('/auth/me');
+        flash(t('verifyEmail.complete'));
+        return await afterAuth();
+      } catch (e) {
+        // Verification links also work in a browser without a current session.
+        doLogout();
+      }
+    }
+    if (reset) doLogout();
+    state.loginForm = { email: forgot ? f.value : '', password: '', error: null, loading: false,
+      notice: forgot ? 'recovery.sent' : reset ? 'recovery.resetComplete' : 'verifyEmail.complete' };
+    state.route = 'login';
+    render();
+  } catch (e) {
+    if (!forgot) f.value = '';
+    f.loading = false;
+    f.error = e.message;
     render();
   }
 }
@@ -702,7 +784,7 @@ function onBackupFileChosen(file) {
 // generic name only if that header is somehow missing.
 function filenameFromContentDisposition(header) {
   const match = /filename="?([^";]+)"?/.exec(header || '');
-  return match ? match[1] : 'halves-backup.db';
+  return match ? match[1] : 'halves-backup.json';
 }
 
 async function exportBackup() {
@@ -857,7 +939,9 @@ async function submitAcceptInvite() {
   ai.error = null;
   render();
   try {
-    await api('/auth/accept-invite', { method: 'POST', auth: false, body: { token: ai.token, password: ai.password } });
+    await api('/auth/accept-invite', {
+      method: 'POST', auth: false, body: { token: ai.token, password: ai.password },
+    });
     const tok = await api('/auth/login', { method: 'POST', auth: false, form: { username: ai.email, password: ai.password } });
     state.token = tok.access_token;
     localStorage.setItem(TOKEN_KEY, state.token);
@@ -1283,6 +1367,7 @@ function renderLogin() {
     <div class="screen screen--auth">
       <div class="brand">Halves</div>
       <div class="tagline">${t('login.tagline')}</div>
+      ${f.notice ? `<p role="status">${t(f.notice)}</p>` : ''}
       <div class="chip-row" style="margin-top:22px">
         ${LANG_OPTIONS.map((l) => `<button class="chip ${state.lang === l.code ? 'chip--active' : ''}" style="font-family:${l.font}" data-action="login.pickLang" data-lang="${l.code}">${l.native}</button>`).join('')}
       </div>
@@ -1298,9 +1383,42 @@ function renderLogin() {
       </div>
       ${f.error ? `<div class="error-row"><div class="error-dot"></div><div class="error-text">${escapeHtml(f.error)}</div></div>` : ''}
       <button class="btn-primary" style="margin-top:26px" data-action="login.submit" ${f.loading ? 'disabled' : ''}>${f.loading ? t('login.signingIn') : t('login.signIn')}</button>
+      ${state.emailVerification ? `<div class="link-row">
+        <button data-action="recovery.forgot" ${f.loading ? 'disabled' : ''}>${t('recovery.forgot')}</button>
+      </div>` : ''}
       <div class="link-row">
         <button data-action="signup.open">${t('login.createAccount')}</button>
       </div>
+    </div>
+  `;
+}
+
+function renderAccountEmailForm() {
+  const f = state.accountEmailForm;
+  const forgot = state.route === 'forgot-password';
+  const reset = state.route === 'reset-password';
+  const title = forgot ? 'recovery.forgot' : reset ? 'recovery.resetTitle' : 'verifyEmail.title';
+  const description = forgot ? 'recovery.forgotDescription' : reset ? 'recovery.resetDescription' : 'verifyEmail.description';
+  const label = forgot ? 'login.labelEmail' : reset ? 'recovery.newPassword' : 'login.labelPassword';
+  const submit = forgot ? 'recovery.sendReset' : reset ? 'recovery.savePassword' : 'verifyEmail.submit';
+  return `
+    <div class="screen screen--auth">
+      <div class="brand">Halves</div>
+      <div class="tagline">${t(title)}</div>
+      <p>${t(description)}</p>
+      <div class="form-stack">
+        <div class="field">
+          <label for="account-email-value">${t(label)}</label>
+          <input id="account-email-value" type="${forgot ? 'email' : 'password'}" data-field="recovery.value"
+            autocomplete="${forgot ? 'email' : reset ? 'new-password' : 'current-password'}"
+            value="${escapeHtml(f.value)}" />
+        </div>
+      </div>
+      ${f.error ? `<div class="error-row" role="alert"><div class="error-text">${escapeHtml(f.error)}</div></div>` : ''}
+      <button class="btn-primary" style="margin-top:26px" data-action="recovery.submit" ${f.loading ? 'disabled' : ''}>
+        ${t(submit)}
+      </button>
+      <div class="link-row"><button data-action="recovery.back">${t('common.backToSignIn')}</button></div>
     </div>
   `;
 }
@@ -1379,6 +1497,11 @@ function renderPending() {
       <div class="pending-dot-ring"><div class="pending-dot"></div></div>
       <div class="pending-title">${escapeHtml(title)}</div>
       <div class="pending-copy">${escapeHtml(copy)}</div>
+      ${state.emailVerification && !state.me.email_verified ? `
+        <button class="btn-secondary" data-action="recovery.requestVerification" ${state.verificationSending ? 'disabled' : ''}>
+          ${t('verifyEmail.submit')}
+        </button>
+      ` : ''}
       <button class="btn-secondary" style="margin-top:auto" data-action="logout">${t('common.backToSignIn')}</button>
     </div>
   `;
@@ -1884,6 +2007,14 @@ function renderMenuSheet() {
           <span class="faint" style="font-size:13px">${state.lastCopy ? t('backup.lastCopy', { when: state.lastCopy }) : t('menu.backupNone')}</span>
         </button>
       ` : ''}
+      ${state.emailVerification ? (state.me.email_verified ? `
+        <div class="menu-row">${t('verifyEmail.verified')}</div>
+      ` : `
+        <button class="menu-row" data-action="recovery.requestVerification" ${state.verificationSending ? 'disabled' : ''}>
+          <span style="flex:1">${t('verifyEmail.submit')}</span>
+          <span class="faint" style="font-size:13px">${t('verifyEmail.forRecovery')}</span>
+        </button>
+      `) : ''}
       <button class="menu-row menu-row--last" data-action="logout">
         <span style="flex:1;color:var(--ink-soft)">${t('menu.signOut')}</span>
       </button>
@@ -1966,7 +2097,7 @@ function renderBackupSheet() {
       </div>
       <div class="backup-restore-warning">${t('backup.restoreWarning', { household: householdName })}</div>
 
-      <input type="file" id="backupFileInput" accept=".db,.sqlite,.sqlite3" style="display:none" />
+      <input type="file" id="backupFileInput" accept=".json,.db,.sqlite,.sqlite3" style="display:none" />
 
       ${!state.backupFile ? `
         <button class="backup-dashed-btn" data-action="backup.pickFile">${t('backup.chooseFile')}</button>
@@ -2309,6 +2440,9 @@ function buildHtml() {
   switch (state.route) {
     case 'login': html = renderLogin(); break;
     case 'signup': html = renderSignup(); break;
+    case 'verify-email':
+    case 'forgot-password':
+    case 'reset-password': html = renderAccountEmailForm(); break;
     case 'pending': html = renderPending(); break;
     case 'home': html = renderHome(); break;
     case 'history': html = renderHistory(); break;
@@ -2376,8 +2510,9 @@ function render() {
 
 function handleFieldInput(field, value) {
   switch (field) {
-    case 'login.email': state.loginForm.email = value; state.loginForm.error = null; break;
+    case 'login.email': state.loginForm.email = value; state.loginForm.error = null; state.loginForm.notice = null; break;
     case 'login.password': state.loginForm.password = value; state.loginForm.error = null; break;
+    case 'recovery.value': state.accountEmailForm.value = value; state.accountEmailForm.error = null; break;
     case 'signup.name': state.signupForm.name = value; break;
     case 'signup.email': state.signupForm.email = value; break;
     case 'signup.password': state.signupForm.password = value; break;
@@ -2407,6 +2542,14 @@ function handleFieldInput(field, value) {
 function handleAction(action, el) {
   switch (action) {
     case 'login.submit': return doLogin();
+    case 'recovery.submit': return submitAccountEmailForm();
+    case 'recovery.forgot': return openForgotPassword();
+    case 'recovery.requestVerification': return requestEmailVerification();
+    case 'recovery.back':
+      history.replaceState(null, '', location.pathname);
+      state.accountEmailForm = null;
+      state.route = 'login';
+      return render();
     case 'login.pickLang':
       state.lang = el.dataset.lang;
       localStorage.setItem('halves_lang', state.lang);
@@ -2533,6 +2676,7 @@ function initEvents() {
     const field = e.target.closest('[data-field]');
     if (field) {
       if (field.dataset.field === 'login.password') doLogin();
+      if (field.dataset.field === 'recovery.value') submitAccountEmailForm();
       if (field.dataset.field === 'signup.password') doSignup();
       if (field.dataset.field === 'acceptInvite.password') submitAcceptInvite();
       return;
